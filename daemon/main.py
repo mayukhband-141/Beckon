@@ -27,7 +27,7 @@ def main():
     parser.add_argument("--model", default=None, help="Whisper model (tiny, base, small, medium)")
     parser.add_argument("--groq-key", default=None, help="Groq API key for catch-up summary notifications")
     parser.add_argument("--ollama-url", default=None, help="Ollama endpoint URL (e.g. http://localhost:11434)")
-    parser.add_argument("--confidence", type=float, default=None, help="Minimum word confidence (default 0.40)")
+    parser.add_argument("--confidence", type=float, default=None, help="Minimum word confidence (default 0.15)")
     parser.add_argument("--name", default=None, help="Target user's name (defaults to BECKON_TARGET_NAME or 'Alex')")
     parser.add_argument("--aliases", nargs="*", default=None, help="Aliases list")
     parser.add_argument("--languages", nargs="*", default=None, help="Allowed language codes for speech recognition (e.g. --languages en bn hi)")

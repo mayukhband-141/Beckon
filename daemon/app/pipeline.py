@@ -143,18 +143,9 @@ class DetectionPipeline:
                     else:
                         self.last_processed_sample = current_total
 
-                        # Build hotwords from enrolled names + phonetic variants
-                        hotwords_list = []
-                        if self.name_matcher and hasattr(self.name_matcher, 'expanded_map'):
-                            for target, vars_list in self.name_matcher.expanded_map.items():
-                                if target not in hotwords_list:
-                                    hotwords_list.append(target)
-                                for v in vars_list:
-                                    if v.isascii() and v not in hotwords_list:
-                                        hotwords_list.append(v)
-                        elif self.config.name_profile.all_names:
-                            hotwords_list.extend(self.config.name_profile.all_names)
-                        names_str = ", ".join(hotwords_list[:12]) if hotwords_list else None
+                        # Build hotwords from canonical enrolled names only
+                        # (Avoid listing phonetic variants here, as Whisper will emit them)
+                        names_str = ", ".join(self.config.name_profile.all_names) if self.config.name_profile.all_names else None
 
                         # 2. Transcribe in threadpool with Banglish & multilingual support
                         text, words = await asyncio.to_thread(

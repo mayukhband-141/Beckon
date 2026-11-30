@@ -244,6 +244,7 @@ class FloatingWidgetService : Service() {
         } catch (_: Exception) {}
 
         etTargetNames.setText(prefs.targetNames)
+        updateListeningUiState(AudioCaptureService.instance != null)
         viewCollapsed.visibility = View.GONE
         viewAlert.visibility = View.GONE
         viewExpanded.visibility = View.VISIBLE
@@ -288,10 +289,12 @@ class FloatingWidgetService : Service() {
         val canonical = namesList.firstOrNull() ?: "Alex"
 
         if (targetState) {
+            val token = prefs.authToken
+            val serverUrl = if (token.isNotBlank()) "ws://${prefs.serverIp}?token=$token" else "ws://" + prefs.serverIp
             val captureIntent = Intent(this, AudioCaptureService::class.java).apply {
                 action = AudioCaptureService.ACTION_START
                 putExtra(AudioCaptureService.EXTRA_SOURCE_TYPE, AudioCaptureService.SOURCE_MIC)
-                putExtra(AudioCaptureService.EXTRA_SERVER_URL, "ws://" + prefs.serverIp)
+                putExtra(AudioCaptureService.EXTRA_SERVER_URL, serverUrl)
                 putStringArrayListExtra(AudioCaptureService.EXTRA_NAMES, ArrayList(namesList))
             }
             ContextCompat.startForegroundService(this, captureIntent)

@@ -38,6 +38,7 @@ class AudioCaptureService : Service() {
     private val isRecording = AtomicBoolean(false)
     private var recordingThread: Thread? = null
     private lateinit var prefs: PreferencesManager
+    private var lastAlertNotifId: Int = 200
 
     companion object {
         const val ACTION_START = "ACTION_START"
@@ -157,7 +158,8 @@ class AudioCaptureService : Service() {
         speaker: String,
         sentence: String,
         @Suppress("UNUSED_PARAMETER") score: Double,
-        quickReplies: List<String> = emptyList()
+        quickReplies: List<String> = emptyList(),
+        isUpdate: Boolean = false
     ) {
         val alertChannelId = "beckon_alert_channel"
         val manager = getSystemService(NotificationManager::class.java)
@@ -208,7 +210,10 @@ class AudioCaptureService : Service() {
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setOnlyAlertOnce(isUpdate)
+            .apply {
+                if (!isUpdate) setDefaults(NotificationCompat.DEFAULT_ALL)
+            }
 
         // Attach 1-click Quick-Reply Action Pills directly to notification
         quickReplies.take(3).forEachIndexed { idx, reply ->
@@ -231,15 +236,19 @@ class AudioCaptureService : Service() {
 
         val notif = notifBuilder.build()
 
-        val alertNotifId = (System.currentTimeMillis() % 10000).toInt() + 200
+        if (!isUpdate) {
+            lastAlertNotifId = (System.currentTimeMillis() % 10000).toInt() + 200
+        }
         try {
-            manager?.notify(alertNotifId, notif)
+            manager?.notify(lastAlertNotifId, notif)
         } catch (e: Exception) {
             Log.e("AudioCaptureService", "Failed to post alert notification", e)
         }
 
-        ChimePlayer.playChime()
-        HapticFeedback.triggerAlertVibration(this)
+        if (!isUpdate) {
+            ChimePlayer.playChime()
+            HapticFeedback.triggerAlertVibration(this)
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -256,12 +265,16 @@ class AudioCaptureService : Service() {
             serverUrl = serverUrl,
             onAlertReceived = { speaker, sentence, score, quickReplies ->
                 prefs.addAlert(speaker, sentence, score)
-                postAlertNotification(speaker, sentence, score, quickReplies)
+                postAlertNotification(speaker, sentence, score, quickReplies, isUpdate = false)
                 FloatingWidgetService.instance?.showAlert(speaker, sentence, score)
                 MainActivity.instance?.refreshAlerts()
             },
             onConnectionChanged = { connected ->
                 MainActivity.instance?.updateConnectionStatus(connected)
+            },
+            onAlertUpdated = { speaker, sentence, score, quickReplies ->
+                postAlertNotification(speaker, sentence, score, quickReplies, isUpdate = true)
+                FloatingWidgetService.instance?.showAlert(speaker, sentence, score)
             }
         )
         streamer?.connect()

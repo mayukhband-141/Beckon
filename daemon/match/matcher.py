@@ -217,7 +217,7 @@ class NameMatcher:
                         )
 
                         phonetic_hit = False
-                        if panphon_hit and same_initial:
+                        if panphon_hit:
                             phonetic_hit = True
                         elif same_initial and cand_phonetic:
                             if cand_phonetic in target_phonetics:

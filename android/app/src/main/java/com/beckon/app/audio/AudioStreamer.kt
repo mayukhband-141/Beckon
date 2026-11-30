@@ -11,7 +11,8 @@ import java.util.concurrent.TimeUnit
 class AudioStreamer(
     private val serverUrl: String,
     private val onAlertReceived: (speaker: String, sentence: String, score: Double, quickReplies: List<String>) -> Unit,
-    private val onConnectionChanged: (connected: Boolean) -> Unit
+    private val onConnectionChanged: (connected: Boolean) -> Unit,
+    private val onAlertUpdated: ((speaker: String, sentence: String, score: Double, quickReplies: List<String>) -> Unit)? = null
 ) {
     private val client = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -70,7 +71,11 @@ class AudioStreamer(
                                 }
                             }
                         }
-                        onAlertReceived(speaker, sentence, score, quickRepliesList)
+                        if (msgType == "alert_update") {
+                            onAlertUpdated?.invoke(speaker, sentence, score, quickRepliesList)
+                        } else {
+                            onAlertReceived(speaker, sentence, score, quickRepliesList)
+                        }
                     }
                 } catch (e: Exception) {
                     Log.e("AudioStreamer", "Error parsing message: $text", e)
