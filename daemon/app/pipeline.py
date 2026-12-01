@@ -7,6 +7,7 @@ import numpy as np
 from rapidfuzz import fuzz
 from daemon.app.config import DaemonConfig
 from daemon.app.ring_buffer import AudioRingBuffer
+from daemon.match.discovery import PhoneticProfileCompiler
 from daemon.match.matcher import NameMatcher
 from daemon.stt.whisper_engine import WhisperEngine
 from daemon.speaker.tracker import SpeakerTracker
@@ -22,13 +23,15 @@ class DetectionPipeline:
         ring_buffer: AudioRingBuffer,
         speaker_tracker: SpeakerTracker,
         on_alert_callback: Optional[Callable[[dict], None]] = None,
-        on_transcript_callback: Optional[Callable[[dict], None]] = None
+        on_transcript_callback: Optional[Callable[[dict], None]] = None,
+        on_profile_compiled_callback: Optional[Callable[[dict], None]] = None,
     ):
         self.config = config
         self.ring_buffer = ring_buffer
         self.speaker_tracker = speaker_tracker
         self.on_alert_callback = on_alert_callback
         self.on_transcript_callback = on_transcript_callback
+        self.on_profile_compiled_callback = on_profile_compiled_callback
         
         self.whisper_engine = WhisperEngine(
             model_size=config.whisper_model,
@@ -36,12 +39,16 @@ class DetectionPipeline:
             compute_type=config.whisper_compute_type,
             cpu_threads=config.whisper_threads
         )
-        
+        self.profile_compiler = PhoneticProfileCompiler()
+        engine_tag = f"whisper-{config.whisper_model}"
+        cached_profiles = self.profile_compiler.load_cached(config.name_profile.all_names, engine_tag)
+
         threshold = config.thresholds.get(config.name_profile.sensitivity, 0.76)
         self.name_matcher = NameMatcher(
             names=config.name_profile.all_names,
             threshold=threshold,
-            min_word_confidence=config.min_word_confidence
+            min_word_confidence=config.min_word_confidence,
+            compiled_profiles=cached_profiles,
         )
 
         self.summarizer = CatchUpSummarizer(
@@ -85,16 +92,42 @@ class DetectionPipeline:
         self.config.name_profile.canonical_name = canonical_name
         self.config.name_profile.aliases = aliases
         self.config.name_profile.sensitivity = sensitivity
-        
+
+        names = self.config.name_profile.all_names
+        engine_tag = f"whisper-{self.config.whisper_model}"
+        cached = self.profile_compiler.load_cached(names, engine_tag)
         threshold = self.config.thresholds.get(sensitivity, 0.76)
         self.name_matcher = NameMatcher(
-            names=self.config.name_profile.all_names,
+            names=names,
             threshold=threshold,
-            min_word_confidence=self.config.min_word_confidence
+            min_word_confidence=self.config.min_word_confidence,
+            compiled_profiles=cached,
         )
         if self.kws_engine:
-            self.kws_engine.update_target_names(self.config.name_profile.all_names)
-        logger.info(f"Updated NameMatcher: names={self.config.name_profile.all_names}, threshold={threshold}")
+            self.kws_engine.update_target_names(names)
+        if cached is None and self._loop and self._loop.is_running() and names:
+            asyncio.create_task(self._async_compile_profiles(names))
+        logger.info(f"Updated NameMatcher: names={names}, threshold={threshold}, cached={cached is not None}")
+
+    async def _async_compile_profiles(self, names: list):
+        """Run offline TTS -> Whisper discovery in worker thread and apply without blocking audio."""
+        if not names:
+            return
+        try:
+            engine_tag = f"whisper-{self.config.whisper_model}"
+            profiles = await asyncio.to_thread(
+                self.profile_compiler.compile_for_names,
+                names,
+                transcribe_fn=self.whisper_engine.transcribe_raw,
+                engine_tag=engine_tag,
+                use_cache=True,
+            )
+            if profiles and self.config.name_profile.all_names == names:
+                self.name_matcher.apply_compiled_profiles(profiles)
+                if self.on_profile_compiled_callback:
+                    await self.on_profile_compiled_callback(profiles)
+        except Exception as e:
+            logger.debug("Background profile compilation skipped: %s", e)
 
     def handle_pcm_frame(self, pcm_bytes: bytes) -> Optional[dict]:
         """Fast-path acoustic processing for streaming audio chunks."""
@@ -113,8 +146,10 @@ class DetectionPipeline:
         self._loop = asyncio.get_running_loop()
         logger.info("Detection pipeline loop started.")
 
-        # Preload the Whisper model
+        # Preload the Whisper model and kick off offline self-discovery for uncached names
         await asyncio.to_thread(self.whisper_engine.load_model)
+        if self.config.name_profile.all_names:
+            asyncio.create_task(self._async_compile_profiles(list(self.config.name_profile.all_names)))
 
         while self.is_running:
             start_tick = time.time()
@@ -279,7 +314,4 @@ class DetectionPipeline:
                     await self.on_alert_callback(update_event)
         except Exception as e:
             logger.debug("Async LLM summarization skipped: %s", e)
-
-    def stop(self):
-        self.is_running = False
 

@@ -294,6 +294,7 @@ class FloatingWidgetService : Service() {
             val captureIntent = Intent(this, AudioCaptureService::class.java).apply {
                 action = AudioCaptureService.ACTION_START
                 putExtra(AudioCaptureService.EXTRA_SOURCE_TYPE, AudioCaptureService.SOURCE_MIC)
+                putExtra(AudioCaptureService.EXTRA_PROCESSING_MODE, prefs.processingMode)
                 putExtra(AudioCaptureService.EXTRA_SERVER_URL, serverUrl)
                 putStringArrayListExtra(AudioCaptureService.EXTRA_NAMES, ArrayList(namesList))
             }

@@ -25,10 +25,16 @@ jobs:
       - name: Install Dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install numpy scipy onnxruntime jellyfish rapidfuzz websockets
+          pip install numpy scipy onnxruntime jellyfish rapidfuzz websockets panphon wordfreq phonemizer espeakng-loader
 
       - name: Run Name Matcher & Word Confidence Tests
         run: python -m daemon.tests.test_matcher
+
+      - name: Run Offline Phonetic G2P & Discovery Tests
+        run: python -m daemon.tests.test_offline_discovery
+
+      - name: Run Server Protocol & Pairing Tests
+        run: python -m daemon.tests.test_server_protocol
 
       - name: Run Acoustic Keyword Spotting (KWS) Tests
         run: python -m daemon.tests.test_kws

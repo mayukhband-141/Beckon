@@ -8,8 +8,10 @@ colorama>=0.4.6
 qrcode>=8.0
 panphon>=0.20.0
 wordfreq>=3.0.0
-# Optional desktop loopback & acoustic ONNX extras
+phonemizer>=3.2.0
+espeakng-loader>=0.2.0
+# Optional desktop loopback & offline ONNX TTS/ASR discovery bundle
 soundcard>=0.4.2; sys_platform == 'win32' or sys_platform == 'linux'
 sounddevice>=0.4.6
 onnxruntime>=1.16.0
-
+sherpa-onnx>=2.0.0

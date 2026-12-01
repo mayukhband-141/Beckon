@@ -1,8 +1,13 @@
 import re
+import unicodedata
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
-import jellyfish
+from typing import Any, Dict, List, Optional
+
 from rapidfuzz import fuzz
+
+from daemon.match.intent_classifier import SemanticContextClassifier
+from daemon.match.phonetic import PhoneticNameMatcher, Tok, tokenize
+
 
 @dataclass
 class MatchResult:
@@ -18,6 +23,7 @@ class MatchResult:
     intent: str = "direct_address"
     intent_confidence: float = 1.0
 
+
 class NameMatcher:
     GREETINGS_AND_CALLS = {
         # English
@@ -27,9 +33,9 @@ class NameMatcher:
         "ei", "arre", "are", "shuno", "suno", "bolchi", "kire", "oi", "dada",
         "এই", "আরে", "শোনো", "বলছি", "কিরে", "ওই", "দাদা",
         # Hinglish & Hindi
-        "bhai", "yaar", "arey", "भाई", "यार", "अरे", "सुनो"
+        "bhai", "yaar", "arey", "भाई", "यार", "अरे", "सुनो",
     }
-    
+
     ACTION_WORDS = {
         # English
         "can", "could", "would", "will", "what", "how", "do", "did",
@@ -40,84 +46,76 @@ class NameMatcher:
         "করো", "বলো", "দেখো", "পারবে", "শুনতে", "পাচ্ছ", "বলছ", "করবে", "এখুনি", "আছ",
         # Hinglish & Hindi
         "karo", "batao", "karoge", "kar", "sakte", "kya", "sun", "rahe", "ho", "aao",
-        "करो", "बताओ", "करोगे", "सकते", "क्या", "सुन", "रहे", "हो"
+        "करो", "बताओ", "करोगे", "सकते", "क्या", "सुन", "रहे", "हो",
     }
 
-    KNOWN_NAME_VARIANTS = {
-        "mayukh": [
-            "mayukh", "mayuk", "moyukh", "mayookh", "mayook", "myukh", "mayuq", "mayooq",
-            "mayukha", "moyuk", "mayukh's", "mayuk's", "mayank", "mayur", "mio", "mayo",
-            "ময়ূখ", "ময়ুখ", "মৈয়ুখ", "ময়ূখের", "ময়ুখের",
-            "मयूख", "मयुक", "मयुख"
-        ],
-        "alex": [
-            "alex", "alec", "aleks", "alexander", "alexa", "alex's",
-            "অ্যালেক্স", "এলেক্স", "एलेक्स"
-        ]
-    }
-
-    def __init__(self, names: List[str], threshold: float = 0.65, min_word_confidence: float = 0.15):
+    def __init__(
+        self,
+        names: List[str],
+        threshold: float = 0.65,
+        min_word_confidence: float = 0.15,
+        compiled_profiles: Optional[Dict[str, Dict[str, Any]]] = None,
+    ):
         self.names = [n.strip() for n in names if n.strip()]
         self.threshold = threshold
         self.min_word_confidence = min_word_confidence
         self.clean_names = [self._clean(n) for n in self.names]
-        from daemon.match.intent_classifier import SemanticContextClassifier
         self.intent_classifier = SemanticContextClassifier()
 
-        # Build expanded multi-script & pronunciation map
-        self.expanded_map = {}
-        self.phonetic_map = {}
-        self.soundex_map = {}
-        self.phonetic_keys = []
-        try:
-            from daemon.match.phonetic import PhoneticNameMatcher
-            self.phonetic_matcher = PhoneticNameMatcher()
-        except Exception:
-            self.phonetic_matcher = None
-
-        for n in self.names:
-            clean = self._clean(n)
-            variants = {clean, n.lower()}
-            if self.phonetic_matcher:
-                try:
-                    self.phonetic_matcher.enroll(n)
-                except Exception:
-                    pass
-            if clean in self.KNOWN_NAME_VARIANTS:
-                variants.update(self.KNOWN_NAME_VARIANTS[clean])
-            # Auto-generate common phonetic variations
-            if clean.endswith("h"):
-                variants.add(clean[:-1])
+        self.target_matchers: Dict[str, PhoneticNameMatcher] = {}
+        for name in self.names:
+            key = self._clean(name)
+            profile_data = (compiled_profiles or {}).get(key) or (compiled_profiles or {}).get(name)
+            if profile_data:
+                pm = PhoneticNameMatcher.from_profile(profile_data)
             else:
-                variants.add(clean + "h")
-            if "oo" in clean:
-                variants.add(clean.replace("oo", "u"))
-            elif "u" in clean:
-                variants.add(clean.replace("u", "oo"))
-            if clean.startswith("ma"):
-                variants.add("mo" + clean[2:])
-            elif clean.startswith("mo"):
-                variants.add("ma" + clean[2:])
-            self.expanded_map[n] = list(variants)
-            
-            p_set = set()
-            s_set = set()
-            for v in variants:
-                if v.isascii():
-                    m = jellyfish.metaphone(v)
-                    if m:
-                        p_set.add(m)
-                    sx = jellyfish.soundex(v)
-                    if sx:
-                        s_set.add(sx)
-            self.phonetic_map[n] = p_set
-            self.soundex_map[n] = s_set
-            self.phonetic_keys.append(jellyfish.metaphone(clean) if clean.isascii() else "")
+                pm = PhoneticNameMatcher()
+                pm.enroll(name)
+            self.target_matchers[name] = pm
+
+        # Expose first target matcher for diagnostics / backward compatibility
+        self.phonetic_matcher: Optional[PhoneticNameMatcher] = (
+            self.target_matchers.get(self.names[0]) if self.names else None
+        )
+
+    def apply_compiled_profiles(self, compiled_profiles: Dict[str, Dict[str, Any]]) -> None:
+        """Hot-apply offline TTS->ASR compiled variant profiles to active target matchers."""
+        for name in self.names:
+            key = self._clean(name)
+            pdata = compiled_profiles.get(key) or compiled_profiles.get(name)
+            if not pdata:
+                continue
+            pm = self.target_matchers.get(name)
+            if pm is None:
+                self.target_matchers[name] = PhoneticNameMatcher.from_profile(pdata)
+                continue
+            for obs in pdata.get("observed_forms", ()):
+                pm.add_observed(obs)
+            for form in pdata.get("forms", ()):
+                if form:
+                    pm.forms.add(form)
+
+    def add_observed_variant(self, target_name: str, asr_phrase: str) -> None:
+        """Feed a discovered or user-confirmed ASR variant directly into target matcher."""
+        pm = self.target_matchers.get(target_name)
+        if pm is None:
+            for k, v in self.target_matchers.items():
+                if self._clean(k) == self._clean(target_name):
+                    pm = v
+                    break
+        if pm is not None:
+            pm.add_observed(asr_phrase)
+
+    def export_profiles(self) -> Dict[str, Dict[str, Any]]:
+        """Export per-target compiled matching profiles (used for disk cache & Android sync)."""
+        return {
+            self._clean(name): matcher.export_profile()
+            for name, matcher in self.target_matchers.items()
+        }
 
     @staticmethod
     def _clean(text: str) -> str:
-        # Preserve Unicode alphanumeric characters and combining marks (Bengali vowel signs, viramas)
-        import unicodedata
+        """Lowercase and retain Unicode letters, numbers, combining diacritics, and whitespace."""
         chars = []
         for c in text:
             cat = unicodedata.category(c)
@@ -127,189 +125,172 @@ class NameMatcher:
 
     @staticmethod
     def _extract_context_clause(text: str, detected_word: str) -> str:
-        """Extract only the specific sentence/clause containing the detected name."""
-        sentences = re.split(r'(?<=[.!?।\n])\s+', text.strip())
-        clean_target = re.sub(r'[^\w\s]', '', detected_word, flags=re.UNICODE).lower().strip()
+        """Extract only the specific sentence/clause containing the detected phrase."""
+        sentences = re.split(r"(?<=[.!?।\n])\s+", text.strip())
+        clean_target = re.sub(r"[^\w\s]", "", detected_word, flags=re.UNICODE).lower().strip()
 
         for s in sentences:
-            clean_s = re.sub(r'[^\w\s]', '', s, flags=re.UNICODE).lower()
-            if " " in clean_target:
-                if clean_target in clean_s:
-                    return s.strip()
-            else:
-                if clean_target in clean_s.split():
-                    return s.strip()
+            clean_s = re.sub(r"[^\w\s]", "", s, flags=re.UNICODE).lower()
+            if clean_target and clean_target in clean_s:
+                return s.strip()
 
         return sentences[-1].strip() if sentences else text.strip()
 
+    @staticmethod
+    def _align_word_segments(toks: List[Tok], word_segments: Optional[List[dict]]) -> List[dict]:
+        """Map ASR word_segments onto tokenize() indices for confidence and timestamp alignment."""
+        meta = [{"prob": 1.0, "start": 0.0, "end": 0.0} for _ in toks]
+        if not word_segments or not toks:
+            return meta
+
+        if len(word_segments) == len(toks):
+            for idx, w in enumerate(word_segments):
+                prob = w.get("probability", 1.0)
+                toks[idx].prob = prob
+                meta[idx] = {
+                    "prob": 1.0 if prob is None else float(prob),
+                    "start": float(w.get("start", 0.0) or 0.0),
+                    "end": float(w.get("end", 0.0) or 0.0),
+                }
+            return meta
+
+        # Sequential clean-token fallback alignment
+        seg_idx = 0
+        for idx, tok in enumerate(toks):
+            clean_t = tok.norm
+            matched_seg = None
+            for scan in range(seg_idx, len(word_segments)):
+                seg_clean = NameMatcher._clean(str(word_segments[scan].get("word", "")))
+                if seg_clean == clean_t or (clean_t and clean_t in seg_clean):
+                    matched_seg = word_segments[scan]
+                    seg_idx = scan + 1
+                    break
+            if matched_seg is not None:
+                prob = matched_seg.get("probability", 1.0)
+                tok.prob = prob
+                meta[idx] = {
+                    "prob": 1.0 if prob is None else float(prob),
+                    "start": float(matched_seg.get("start", 0.0) or 0.0),
+                    "end": float(matched_seg.get("end", 0.0) or 0.0),
+                }
+        return meta
+
     def evaluate_text(self, text: str, word_segments: Optional[List[dict]] = None) -> Optional[MatchResult]:
         """
-        Evaluates a segment of transcribed text (and optional word-level timestamps)
-        to detect if any enrolled name or variant is addressed.
+        Evaluate a transcribed segment (and optional word-level ASR timestamps/probs)
+        using zero-hardcoding articulatory + observed matching fused with vocative intent.
         """
-        if not text:
+        if not text or not text.strip():
             return None
 
-        # Clean words while keeping punctuation for question mark check
+        toks = tokenize(text)
+        if not toks:
+            return None
+
+        tok_meta = self._align_word_segments(toks, word_segments)
+        has_question = "?" in text
         raw_words = text.strip().split()
-        if not raw_words:
-            return None
 
-        words_cleaned = [self._clean(w) for w in raw_words]
         best_match: Optional[MatchResult] = None
         highest_score = 0.0
 
-        has_question = "?" in text
+        for target in self.names:
+            target_clean = self._clean(target)
+            pm = self.target_matchers[target]
 
-        # Test single words and 2-grams (for compound names or nicknames like "Alex B")
-        for i, word in enumerate(words_cleaned):
-            if not word:
-                continue
+            # Gather zero-shot 1..4-token phonetic / exact hits
+            candidate_hits = pm.match(toks)
+            hit_by_span = {(h.start, h.end): h for h in candidate_hits}
 
-            candidates = [
-                (word, [i]),
-            ]
-            if i + 1 < len(words_cleaned):
-                if any(" " in t for t in self.names):
-                    candidates.append((f"{word} {words_cleaned[i+1]}", [i, i+1]))
-                elif not raw_words[i].endswith((".", ",", "!", "?", "'s", "’s")):
-                    joined = f"{word}{words_cleaned[i+1]}"
-                    if len(joined) <= 12:
-                        candidates.append((joined, [i, i+1]))
+            # Also check clitic-attached tokens (e.g. "Alex-da", "Mayukh-da") cleanly via stem check
+            from daemon.match.intent_classifier import MorphologicalDecomposer
 
-            for candidate_str, word_indices in candidates:
-                # Word-level confidence filtering (Tier 1)
-                cand_confidence = 1.0
-                if word_segments:
-                    cand_probs = [
-                        word_segments[idx].get("probability", 1.0)
-                        for idx in word_indices
-                        if idx < len(word_segments)
-                    ]
-                    if cand_probs:
-                        min_prob = min(cand_probs)
-                        cand_confidence = sum(cand_probs) / len(cand_probs)
-                        # Reject candidates where Whisper's confidence is too low (noise/hallucination)
-                        if min_prob < self.min_word_confidence:
-                            continue
+            for i, tok in enumerate(toks):
+                stem, sigs = MorphologicalDecomposer.decompose_target(tok.text, target_clean)
+                if stem == target_clean and (i, i) not in hit_by_span:
+                    # Defer to intent_classifier if casual case clitic ('Alex-er'), else accept stem
+                    is_casual = any("morphology:genitive" in s[0] or "morphology:accusative" in s[0] for s in sigs)
+                    if not is_casual:
+                        hit_by_span[(i, i)] = pm.match([Tok(tok.text, target_clean, tok.prob, tok.trail, tok.lead)])[0]
+                        hit_by_span[(i, i)].start = i
+                        hit_by_span[(i, i)].end = i
 
-                for target in self.names:
-                    target_clean = self._clean(target)
-                    variants = self.expanded_map.get(target, [target_clean])
+            for (s, e), hit in hit_by_span.items():
+                indices = list(range(s, e + 1))
 
-                    # 1. Exact string or script variant match
-                    if candidate_str == target_clean or candidate_str in variants:
-                        base_score = 1.0
+                # Tier 1: Word-level ASR confidence gating
+                cand_probs = [tok_meta[idx]["prob"] for idx in indices]
+                min_prob = min(cand_probs)
+                cand_confidence = sum(cand_probs) / len(cand_probs)
+                if word_segments and min_prob < self.min_word_confidence:
+                    continue
+
+                is_possessive = any(toks[idx].trail.startswith(("'s", "’s")) for idx in indices) or (
+                    len(raw_words) == len(toks)
+                    and any(raw_words[idx].endswith(("'s", "’s")) for idx in indices)
+                )
+                if is_possessive:
+                    continue
+
+                # Convert PhoneticNameMatcher hit score into calibrated [0, 1] base_score
+                if "exact" in hit.reasons:
+                    base_score = 1.0
+                else:
+                    # High acoustic clarity (low dist) yields high base score even when ASR mangles orthography
+                    fuzz_sim = fuzz.ratio(hit.text.lower(), target_clean) / 100.0
+                    base_score = max(min(1.0, hit.score + 0.12), (fuzz_sim * 0.45) + 0.45)
+
+                if cand_confidence < 0.40:
+                    base_score *= max(0.85, cand_confidence)
+
+                # Surrounding lexical cues (non-name greetings & action requests)
+                cue_boost = 0.0
+                if s > 0 and toks[s - 1].norm in self.GREETINGS_AND_CALLS:
+                    cue_boost += 0.08
+                if e + 1 < len(toks) and toks[e + 1].norm in self.ACTION_WORDS:
+                    cue_boost += 0.07
+                if has_question:
+                    cue_boost += 0.05
+
+                context_clause = self._extract_context_clause(text, hit.text)
+
+                # If ASR outputted a non-exact variant ("ekswijee", "eks wi jade"), temporarily substitute
+                # target_clean inside the local clause copy so SemanticContextClassifier evaluates grammar accurately.
+                cand_norm = " ".join(toks[idx].norm for idx in indices)
+                if target_clean in context_clause.lower():
+                    intent_clause = context_clause
+                    intent_target = target_clean
+                else:
+                    intent_clause = re.sub(re.escape(hit.text), target_clean, context_clause, flags=re.IGNORECASE)
+                    if target_clean not in intent_clause.lower():
+                        intent_clause = context_clause
+                        intent_target = cand_norm
                     else:
-                        # 2. Articulatory & Phonetic Distance (Zero-Shot PanPhon + Metaphone)
-                        panphon_hit = False
-                        if self.phonetic_matcher:
-                            p_dist = self.phonetic_matcher.dist(candidate_str)
-                            if p_dist <= self.phonetic_matcher.soft:
-                                panphon_hit = True
+                        intent_target = target_clean
 
-                        cand_phonetic = jellyfish.metaphone(candidate_str) if candidate_str.isascii() else ""
-                        target_phonetics = self.phonetic_map.get(target, set())
+                intent_res = self.intent_classifier.classify(intent_clause, intent_target)
 
-                        same_initial = bool(
-                            candidate_str and target_clean and
-                            candidate_str[0].lower() == target_clean[0].lower()
-                        )
+                final_score = min(1.0, max(0.0, base_score + cue_boost + intent_res.score_modifier))
 
-                        phonetic_hit = False
-                        if panphon_hit:
-                            phonetic_hit = True
-                        elif same_initial and cand_phonetic:
-                            if cand_phonetic in target_phonetics:
-                                phonetic_hit = True
-                            elif any(cand_phonetic.rstrip("H") == tp.rstrip("H") for tp in target_phonetics):
-                                phonetic_hit = True
-                            elif len(candidate_str) >= 4 and any(
-                                abs(len(cand_phonetic) - len(tp)) <= 1 and
-                                jellyfish.levenshtein_distance(cand_phonetic, tp) <= 1
-                                for tp in target_phonetics
-                            ):
-                                phonetic_hit = True
+                if not intent_res.is_direct_address and final_score < 0.90:
+                    continue
 
-                        # 3. Fuzzy string similarity against target and variants
-                        best_fuzzy = max([fuzz.ratio(candidate_str, v) for v in variants] + [fuzz.ratio(candidate_str, target_clean)]) / 100.0
-
-                        if phonetic_hit or best_fuzzy >= 0.82:
-                            base_score = max(0.88, (best_fuzzy * 0.5) + 0.45)
-                        else:
-                            base_score = best_fuzzy * 0.90
-
-                    # Soft scale base score if confidence is low
-                    if cand_confidence < 0.40:
-                        base_score *= max(0.85, cand_confidence)
-
-                    # 4. Context cues
-                    cue_boost = 0.0
-
-                    # Prior word greeting/attention cue
-                    prior_index = word_indices[0] - 1
-                    if prior_index >= 0:
-                        prior_word = words_cleaned[prior_index]
-                        if prior_word in self.GREETINGS_AND_CALLS:
-                            cue_boost += 0.08
-
-                    # Subsequent word action/question cue
-                    next_index = word_indices[-1] + 1
-                    if next_index < len(words_cleaned):
-                        next_word = words_cleaned[next_index]
-                        if next_word in self.ACTION_WORDS:
-                            cue_boost += 0.07
-
-                    if has_question:
-                        cue_boost += 0.05
-
-                    # Third-person possessive penalty ("Alex's slide", "Mayukh's PR")
-                    is_possessive = any(raw_words[idx].endswith(("'s", "’s")) for idx in word_indices)
-                    if is_possessive:
-                        cue_boost -= 0.35
-
-                    context_clause = self._extract_context_clause(text, candidate_str)
-                    cand_base = candidate_str[:-2] if candidate_str.endswith(("'s", "’s")) else (
-                        candidate_str[:-1] if candidate_str.endswith("s") and len(candidate_str) > 3 and not target_clean.endswith("s")
-                        else candidate_str
+                if final_score >= self.threshold and final_score > highest_score:
+                    highest_score = final_score
+                    start_t = tok_meta[s]["start"]
+                    end_t = tok_meta[e]["end"]
+                    best_match = MatchResult(
+                        matched=True,
+                        detected_phrase=cand_norm,
+                        target_name=target,
+                        score=round(final_score, 3),
+                        context_sentence=context_clause,
+                        cue_boost=round(cue_boost + intent_res.score_modifier, 3),
+                        start_time=start_t,
+                        end_time=end_t,
+                        word_confidence=round(cand_confidence, 3),
+                        intent=intent_res.intent,
+                        intent_confidence=intent_res.confidence,
                     )
-                    intent_res = self.intent_classifier.classify(context_clause, cand_base)
-                    if not intent_res.signals:
-                        intent_res = self.intent_classifier.classify(context_clause, target_clean)
-
-                    if is_possessive and intent_res.is_direct_address:
-                        intent_res.is_direct_address = False
-
-                    # Tier 4 Phase 2: Semantic Intent Modifier
-                    final_score = min(1.0, max(0.0, base_score + cue_boost + intent_res.score_modifier))
-
-                    # Suppress confirmed casual third-person references
-                    if not intent_res.is_direct_address and final_score < 0.90:
-                        continue
-
-                    if final_score >= self.threshold and final_score > highest_score:
-                        highest_score = final_score
-                        
-                        # Time range from word_segments if available
-                        start_t, end_t = 0.0, 0.0
-                        if word_segments and word_indices[0] < len(word_segments):
-                            start_t = word_segments[word_indices[0]].get("start", 0.0)
-                            end_idx = min(word_indices[-1], len(word_segments) - 1)
-                            end_t = word_segments[end_idx].get("end", 0.0)
-
-                        best_match = MatchResult(
-                            matched=True,
-                            detected_phrase=candidate_str,
-                            target_name=target,
-                            score=round(final_score, 3),
-                            context_sentence=context_clause,
-                            cue_boost=round(cue_boost + intent_res.score_modifier, 3),
-                            start_time=start_t,
-                            end_time=end_t,
-                            word_confidence=round(cand_confidence, 3),
-                            intent=intent_res.intent,
-                            intent_confidence=intent_res.confidence
-                        )
 
         return best_match
-

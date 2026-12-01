@@ -57,6 +57,10 @@ huggingface/
 *.bin
 *.pt
 *.safetensors
+*.onnx
+*.ort
+android/app/libs/*.aar
+android/app/src/main/assets/models/
 
 # Node / JS
 node_modules/

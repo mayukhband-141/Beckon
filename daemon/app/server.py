@@ -30,7 +30,8 @@ class BeckonServer:
             ring_buffer=self.ring_buffer,
             speaker_tracker=self.speaker_tracker,
             on_alert_callback=self.broadcast_alert,
-            on_transcript_callback=self.broadcast_transcript
+            on_transcript_callback=self.broadcast_transcript,
+            on_profile_compiled_callback=self.broadcast_profile_sync,
         )
         self.beacon = UDPDiscoveryBeacon(
             ws_port=self.config.port,
@@ -60,6 +61,14 @@ class BeckonServer:
 
     async def broadcast_transcript(self, transcript_data: dict):
         message = json.dumps(transcript_data)
+        if self.connected_clients:
+            await asyncio.gather(
+                *[client.send(message) for client in self.connected_clients],
+                return_exceptions=True
+            )
+
+    async def broadcast_profile_sync(self, profiles: dict):
+        message = json.dumps({"type": "profile_sync", "profiles": profiles}, ensure_ascii=False)
         if self.connected_clients:
             await asyncio.gather(
                 *[client.send(message) for client in self.connected_clients],
@@ -102,7 +111,7 @@ class BeckonServer:
             return
 
         try:
-            # Send initial greeting & config
+            # Send initial greeting, config & compiled offline matching profiles
             await websocket.send(json.dumps({
                 "type": "welcome",
                 "sample_rate": self.config.sample_rate,
@@ -110,8 +119,9 @@ class BeckonServer:
                 "sensitivity": self.config.name_profile.sensitivity,
                 "model": self.config.whisper_model,
                 "groq_enabled": self.pipeline.summarizer.is_enabled,
-                "languages": self.config.languages
-            }))
+                "languages": self.config.languages,
+                "compiled_profiles": self.pipeline.name_matcher.export_profiles(),
+            }, ensure_ascii=False))
 
             async for message in websocket:
                 if isinstance(message, bytes):

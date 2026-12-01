@@ -11,8 +11,16 @@ android {
         applicationId = "com.beckon.app"
         minSdk = 29 // Android 10+ required for AudioPlaybackCapture
         targetSdk = 34
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.2.0-offline"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+    }
+
+    androidResources {
+        noCompress += listOf("onnx", "ort", "txt", "bin")
     }
 
     buildTypes {
@@ -48,6 +56,7 @@ tasks.register<Copy>("copyApkToDownloads") {
 }
 
 dependencies {
+    implementation(files("libs/sherpa-onnx-2.0.3.aar"))
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("com.google.android.material:material:1.11.0")

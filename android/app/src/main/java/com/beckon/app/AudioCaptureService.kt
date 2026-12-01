@@ -25,9 +25,17 @@ import androidx.core.content.ContextCompat
 import android.app.PendingIntent
 import android.graphics.BitmapFactory
 import com.beckon.app.audio.AudioStreamer
+import com.beckon.app.ondevice.OnDeviceSpeechEngine
 import com.beckon.app.util.ChimePlayer
 import com.beckon.app.util.HapticFeedback
 import com.beckon.app.util.PreferencesManager
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class AudioCaptureService : Service() {
@@ -35,10 +43,18 @@ class AudioCaptureService : Service() {
     private var mediaProjection: MediaProjection? = null
     private var audioRecord: AudioRecord? = null
     private var streamer: AudioStreamer? = null
+    private var onDeviceEngine: OnDeviceSpeechEngine? = null
+    private var activeProcessingMode: String = PreferencesManager.MODE_ON_DEVICE
     private val isRecording = AtomicBoolean(false)
     private var recordingThread: Thread? = null
     private lateinit var prefs: PreferencesManager
     private var lastAlertNotifId: Int = 200
+    private val httpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
+            .build()
+    }
 
     companion object {
         const val ACTION_START = "ACTION_START"
@@ -47,6 +63,7 @@ class AudioCaptureService : Service() {
         const val EXTRA_RESULT_DATA = "EXTRA_RESULT_DATA"
         const val EXTRA_SERVER_URL = "EXTRA_SERVER_URL"
         const val EXTRA_NAMES = "EXTRA_NAMES"
+        const val EXTRA_PROCESSING_MODE = "EXTRA_PROCESSING_MODE"
 
         const val SOURCE_MIC = "mic"
         const val SOURCE_INTERNAL = "internal"
@@ -124,7 +141,8 @@ class AudioCaptureService : Service() {
 
         val serverUrl = intent.getStringExtra(EXTRA_SERVER_URL) ?: ("ws://" + prefs.serverIp)
         val names = intent.getStringArrayListExtra(EXTRA_NAMES) ?: arrayListOf(prefs.targetNames)
-        startAudioCapture(sourceType, resultData, serverUrl, names)
+        val mode = intent.getStringExtra(EXTRA_PROCESSING_MODE) ?: prefs.processingMode
+        startAudioCapture(sourceType, resultData, serverUrl, names, mode)
 
         return START_NOT_STICKY
     }
@@ -256,30 +274,52 @@ class AudioCaptureService : Service() {
         sourceType: String,
         resultData: Intent?,
         serverUrl: String,
-        names: ArrayList<String>
+        names: ArrayList<String>,
+        mode: String = PreferencesManager.MODE_ON_DEVICE
     ) {
         if (isRecording.get()) return
+        activeProcessingMode = mode
 
-        // 1. Establish WebSocket stream to local daemon
-        streamer = AudioStreamer(
-            serverUrl = serverUrl,
-            onAlertReceived = { speaker, sentence, score, quickReplies ->
-                prefs.addAlert(speaker, sentence, score)
-                postAlertNotification(speaker, sentence, score, quickReplies, isUpdate = false)
-                FloatingWidgetService.instance?.showAlert(speaker, sentence, score)
-                MainActivity.instance?.refreshAlerts()
-            },
-            onConnectionChanged = { connected ->
-                MainActivity.instance?.updateConnectionStatus(connected)
-            },
-            onAlertUpdated = { speaker, sentence, score, quickReplies ->
-                postAlertNotification(speaker, sentence, score, quickReplies, isUpdate = true)
-                FloatingWidgetService.instance?.showAlert(speaker, sentence, score)
+        if (mode == PreferencesManager.MODE_ON_DEVICE) {
+            onDeviceEngine = OnDeviceSpeechEngine(
+                context = applicationContext,
+                onReadyChanged = { ready, status ->
+                    MainActivity.instance?.updateOnDeviceStatus(ready, status)
+                },
+                onAlert = { speaker, sentence, score, quickReplies ->
+                    prefs.addAlert(speaker, sentence, score)
+                    postAlertNotification(speaker, sentence, score, quickReplies, isUpdate = false)
+                    FloatingWidgetService.instance?.showAlert(speaker, sentence, score)
+                    MainActivity.instance?.refreshAlerts()
+                    maybeEnrichOnDeviceSummary(names.firstOrNull() ?: "User", speaker, sentence, score, quickReplies)
+                }
+            )
+            onDeviceEngine?.start(names, prefs.compiledProfilesJson)
+        } else {
+            // Stream over WebSocket to paired Beckon PC Daemon
+            streamer = AudioStreamer(
+                serverUrl = serverUrl,
+                onAlertReceived = { speaker, sentence, score, quickReplies ->
+                    prefs.addAlert(speaker, sentence, score)
+                    postAlertNotification(speaker, sentence, score, quickReplies, isUpdate = false)
+                    FloatingWidgetService.instance?.showAlert(speaker, sentence, score)
+                    MainActivity.instance?.refreshAlerts()
+                },
+                onConnectionChanged = { connected ->
+                    MainActivity.instance?.updateConnectionStatus(connected)
+                },
+                onAlertUpdated = { speaker, sentence, score, quickReplies ->
+                    postAlertNotification(speaker, sentence, score, quickReplies, isUpdate = true)
+                    FloatingWidgetService.instance?.showAlert(speaker, sentence, score)
+                },
+                onProfilesReceived = { profilesJson ->
+                    prefs.compiledProfilesJson = profilesJson
+                }
+            )
+            streamer?.connect()
+            if (names.isNotEmpty()) {
+                streamer?.updateTargetNames(names[0], names.drop(1), prefs.groqApiKey)
             }
-        )
-        streamer?.connect()
-        if (names.isNotEmpty()) {
-            streamer?.updateTargetNames(names[0], names.drop(1), prefs.groqApiKey)
         }
 
         val sampleRate = 16000
@@ -339,20 +379,87 @@ class AudioCaptureService : Service() {
                 while (isRecording.get()) {
                     val read = audioRecord?.read(buffer, 0, buffer.size) ?: -1
                     if (read > 0) {
-                        streamer?.sendAudioChunk(buffer, 0, read)
+                        if (activeProcessingMode == PreferencesManager.MODE_ON_DEVICE) {
+                            onDeviceEngine?.feedPcm16(buffer, read)
+                        } else {
+                            streamer?.sendAudioChunk(buffer, 0, read)
+                        }
                     }
                 }
             }.also { it.start() }
 
-            Log.d("AudioCaptureService", "Audio capture successfully active: source=$sourceType")
+            Log.d("AudioCaptureService", "Audio capture successfully active: source=$sourceType mode=$activeProcessingMode")
         } catch (e: Exception) {
             Log.e("AudioCaptureService", "AudioRecord init exception", e)
             stopAudioCapture()
         }
     }
 
+    private fun maybeEnrichOnDeviceSummary(
+        targetName: String,
+        speaker: String,
+        sentence: String,
+        score: Double,
+        quickReplies: List<String>
+    ) {
+        val key = prefs.groqApiKey.trim()
+        if (key.isEmpty()) return
+        Thread {
+            for (model in listOf("qwen/qwen3.8-27b", "llama-3.1-8b-instant")) {
+                if (!isRecording.get()) return@Thread
+                try {
+                    val payload = JSONObject().apply {
+                        put("model", model)
+                        put("max_tokens", 40)
+                        put("temperature", 0.2)
+                        put("messages", JSONArray().apply {
+                            put(JSONObject().apply {
+                                put("role", "system")
+                                put(
+                                    "content",
+                                    "The user '$targetName' was addressed in a meeting. Summarize in ONE concise sentence (max 15 words) what was asked. Output ONLY the sentence."
+                                )
+                            })
+                            put(JSONObject().apply {
+                                put("role", "user")
+                                put("content", "Spoken context: $sentence")
+                            })
+                        })
+                    }
+                    val req = Request.Builder()
+                        .url("https://api.groq.com/openai/v1/chat/completions")
+                        .addHeader("Authorization", "Bearer $key")
+                        .addHeader("Content-Type", "application/json")
+                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                        .build()
+                    var done = false
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful || !isRecording.get()) return@use
+                        val bodyStr = resp.body?.string() ?: return@use
+                        val summary = JSONObject(bodyStr)
+                            .optJSONArray("choices")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("message")
+                            ?.optString("content", "")
+                            ?.trim()
+                            ?.removeSurrounding("\"")
+                            ?: ""
+                        if (summary.isNotBlank() && summary != sentence) {
+                            postAlertNotification(speaker, summary, score, quickReplies, isUpdate = true)
+                            FloatingWidgetService.instance?.showAlert(speaker, summary, score)
+                        }
+                        done = true
+                    }
+                    if (done) break
+                } catch (_: Exception) {}
+            }
+        }.start()
+    }
+
     fun updateNames(canonicalName: String, aliases: List<String>) {
         prefs.targetNames = if (aliases.isNotEmpty()) "$canonicalName, ${aliases.joinToString(", ")}" else canonicalName
+        val allNames = listOf(canonicalName) + aliases
+        onDeviceEngine?.updateProfile(allNames, prefs.compiledProfilesJson)
         streamer?.updateTargetNames(canonicalName, aliases, prefs.groqApiKey)
     }
 
@@ -375,6 +482,9 @@ class AudioCaptureService : Service() {
 
         try { mediaProjection?.stop() } catch (_: Exception) {}
         mediaProjection = null
+
+        onDeviceEngine?.shutdown()
+        onDeviceEngine = null
 
         streamer?.disconnect()
         streamer = null

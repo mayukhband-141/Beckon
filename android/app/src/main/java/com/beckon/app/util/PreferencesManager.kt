@@ -16,8 +16,12 @@ class PreferencesManager(context: Context) {
         private const val KEY_ALERTS_LOG = "alerts_log"
         private const val KEY_GROQ_API_KEY = "groq_api_key"
         private const val KEY_OLLAMA_URL = "ollama_url"
+        private const val KEY_PROCESSING_MODE = "processing_mode"
+        private const val KEY_COMPILED_PROFILES = "compiled_profiles_json"
         private const val DEFAULT_SERVER_IP = "192.168.1.100:8765"
-        private const val DEFAULT_NAMES = "Alex"
+        private const val DEFAULT_NAMES = "Mayukh"
+        const val MODE_ON_DEVICE = "ondevice"
+        const val MODE_DAEMON = "daemon"
     }
 
     var serverIp: String
@@ -43,6 +47,14 @@ class PreferencesManager(context: Context) {
     var ollamaUrl: String
         get() = prefs.getString(KEY_OLLAMA_URL, "") ?: ""
         set(value) = prefs.edit().putString(KEY_OLLAMA_URL, value).apply()
+
+    var processingMode: String
+        get() = prefs.getString(KEY_PROCESSING_MODE, MODE_ON_DEVICE) ?: MODE_ON_DEVICE
+        set(value) = prefs.edit().putString(KEY_PROCESSING_MODE, value).apply()
+
+    var compiledProfilesJson: String
+        get() = prefs.getString(KEY_COMPILED_PROFILES, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_COMPILED_PROFILES, value).apply()
 
     fun addAlert(speaker: String, sentence: String, score: Double) {
         val list = getAlerts().toMutableList()

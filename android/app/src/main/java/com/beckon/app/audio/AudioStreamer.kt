@@ -12,7 +12,8 @@ class AudioStreamer(
     private val serverUrl: String,
     private val onAlertReceived: (speaker: String, sentence: String, score: Double, quickReplies: List<String>) -> Unit,
     private val onConnectionChanged: (connected: Boolean) -> Unit,
-    private val onAlertUpdated: ((speaker: String, sentence: String, score: Double, quickReplies: List<String>) -> Unit)? = null
+    private val onAlertUpdated: ((speaker: String, sentence: String, score: Double, quickReplies: List<String>) -> Unit)? = null,
+    private val onProfilesReceived: ((profilesJson: String) -> Unit)? = null
 ) {
     private val client = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -75,6 +76,16 @@ class AudioStreamer(
                             onAlertUpdated?.invoke(speaker, sentence, score, quickRepliesList)
                         } else {
                             onAlertReceived(speaker, sentence, score, quickRepliesList)
+                        }
+                    } else if (msgType == "welcome") {
+                        val compiled = json.optJSONObject("compiled_profiles")?.toString()
+                        if (!compiled.isNullOrBlank()) {
+                            onProfilesReceived?.invoke(compiled)
+                        }
+                    } else if (msgType == "profile_sync") {
+                        val synced = json.optJSONObject("profiles")?.toString()
+                        if (!synced.isNullOrBlank()) {
+                            onProfilesReceived?.invoke(synced)
                         }
                     }
                 } catch (e: Exception) {

@@ -49,11 +49,12 @@
                         android:textSize="17sp" />
 
                     <TextView
+                        android:id="@+id/tvBrandTag"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="6dp"
                         android:fontFamily="monospace"
-                        android:text="DAEMON"
+                        android:text="OFFLINE"
                         android:textColor="@color/accent_green"
                         android:textSize="9.5sp"
                         android:textStyle="bold" />
@@ -406,7 +407,30 @@
                         android:layout_marginBottom="12dp"
                         android:orientation="vertical" />
 
-                    <!-- 1-Tap Auto Scan IP Pill -->
+                    <!-- 1-Tap Processing Mode Switcher Pill -->
+                    <LinearLayout
+                        android:id="@+id/btnProcessingModeHero"
+                        android:layout_width="wrap_content"
+                        android:layout_height="38dp"
+                        android:layout_marginBottom="8dp"
+                        android:background="@drawable/bg_chip_pill"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp">
+
+                        <TextView
+                            android:id="@+id/tvProcessingModeHero"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:fontFamily="sans-serif-medium"
+                            android:text="Mode: On-Device (100% Offline) ▾"
+                            android:textColor="@color/accent_green"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <!-- 1-Tap Auto Scan IP Pill (PC Daemon mode) -->
                     <LinearLayout
                         android:id="@+id/btnAutoScanIp"
                         android:layout_width="wrap_content"
@@ -496,8 +520,78 @@
                 android:paddingEnd="16dp"
                 android:paddingBottom="24dp">
 
+                <!-- 0. Processing Mode Selector Card -->
+                <com.google.android.material.card.MaterialCardView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="16dp"
+                    app:cardBackgroundColor="@color/bg_card"
+                    app:cardCornerRadius="10dp"
+                    app:cardElevation="0dp"
+                    app:strokeColor="@color/border_subtle"
+                    app:strokeWidth="1dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:padding="16dp">
+
+                        <RelativeLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:fontFamily="sans-serif-medium"
+                                android:text="Inference Engine Mode"
+                                android:textColor="@color/text_primary"
+                                android:textSize="13.5sp" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_alignParentEnd="true"
+                                android:fontFamily="monospace"
+                                android:text="LOCAL / HYBRID"
+                                android:textColor="@color/accent_green"
+                                android:textSize="10sp" />
+                        </RelativeLayout>
+
+                        <RadioGroup
+                            android:id="@+id/rgProcessingMode"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp">
+
+                            <RadioButton
+                                android:id="@+id/rbModeOnDevice"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:buttonTint="@color/accent_green"
+                                android:checked="true"
+                                android:paddingStart="6dp"
+                                android:text="On-Device Offline (Silero VAD + Moonshine v2, zero PC)"
+                                android:textColor="@color/text_primary"
+                                android:textSize="12.5sp" />
+
+                            <RadioButton
+                                android:id="@+id/rbModeDaemon"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:buttonTint="@color/accent_green"
+                                android:paddingStart="6dp"
+                                android:text="Remote PC Daemon (LAN WebSocket · laptop headphones)"
+                                android:textColor="@color/text_secondary"
+                                android:textSize="12.5sp" />
+                        </RadioGroup>
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
                 <!-- 1. Local Daemon Node Card -->
                 <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/cardDaemonConnection"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginBottom="16dp"

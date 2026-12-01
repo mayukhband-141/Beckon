@@ -11,6 +11,7 @@
 
     <color name="accent_green">#10B981</color>
     <color name="accent_green_subtle">#1A10B981</color>
+    <color name="accent_amber">#F59E0B</color>
     <color name="accent_red">#EF4444</color>
     <color name="accent_red_subtle">#1AEF4444</color>
     <color name="accent_neutral">#FFFFFF</color>

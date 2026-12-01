@@ -48,10 +48,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnAutoScanIp: View
     private lateinit var btnScanQrHero: View
     private lateinit var btnScanQrConfig: View
+    private lateinit var btnProcessingModeHero: View
+    private lateinit var tvProcessingModeHero: TextView
+    private lateinit var tvBrandTag: TextView
     private lateinit var tvCurrentIpDisplay: TextView
     private lateinit var tvScanLabel: TextView
     private var pulseAnimator: android.animation.ValueAnimator? = null
 
+    private lateinit var cardDaemonConnection: View
+    private lateinit var rbModeOnDevice: RadioButton
+    private lateinit var rbModeDaemon: RadioButton
     private lateinit var etTargetNames: EditText
     private lateinit var etServerIp: EditText
     private lateinit var etGroqApiKey: EditText
@@ -172,10 +178,13 @@ class MainActivity : AppCompatActivity() {
         setupListeners()
         refreshAlerts()
         handlePairingIntent(intent)
-        if (prefs.serverIp.isBlank() || prefs.serverIp.startsWith("192.168.1.100")) {
-            autoDetectDaemon()
-        } else {
-            pingDaemon()
+        updateModeUi()
+        if (prefs.processingMode == PreferencesManager.MODE_DAEMON) {
+            if (prefs.serverIp.isBlank() || prefs.serverIp.startsWith("192.168.1.100")) {
+                autoDetectDaemon()
+            } else {
+                pingDaemon()
+            }
         }
     }
 
@@ -291,9 +300,15 @@ class MainActivity : AppCompatActivity() {
         btnAutoScanIp = findViewById(R.id.btnAutoScanIp)
         btnScanQrHero = findViewById(R.id.btnScanQrHero)
         btnScanQrConfig = findViewById(R.id.btnScanQrConfig)
+        btnProcessingModeHero = findViewById(R.id.btnProcessingModeHero)
+        tvProcessingModeHero = findViewById(R.id.tvProcessingModeHero)
+        tvBrandTag = findViewById(R.id.tvBrandTag)
         tvCurrentIpDisplay = findViewById(R.id.tvCurrentIpDisplay)
         tvScanLabel = findViewById(R.id.tvScanLabel)
 
+        cardDaemonConnection = findViewById(R.id.cardDaemonConnection)
+        rbModeOnDevice = findViewById(R.id.rbModeOnDevice)
+        rbModeDaemon = findViewById(R.id.rbModeDaemon)
         etTargetNames = findViewById(R.id.etTargetNamesDashboard)
         etServerIp = findViewById(R.id.etServerIp)
         etGroqApiKey = findViewById(R.id.etGroqApiKey)
@@ -388,11 +403,16 @@ class MainActivity : AppCompatActivity() {
         } else {
             rbMic.isChecked = true
         }
+        if (prefs.processingMode == PreferencesManager.MODE_DAEMON) {
+            rbModeDaemon.isChecked = true
+        } else {
+            rbModeOnDevice.isChecked = true
+        }
 
         val currentNames = prefs.targetNames
         val firstName = currentNames.split(",").firstOrNull()?.trim() ?: "Mayukh"
         tvShazamTargetName.text = if (firstName.isNotEmpty()) firstName else "Mayukh"
-        tvCurrentIpDisplay.text = prefs.serverIp.ifEmpty { "192.168.29.102:8765" }
+        tvCurrentIpDisplay.text = prefs.serverIp.ifEmpty { "192.168.1.100:8765" }
     }
 
     private fun startPulseAnimation() {
@@ -426,15 +446,24 @@ class MainActivity : AppCompatActivity() {
         val displayName = if (firstName.isNotEmpty()) firstName else "Mayukh"
         tvShazamTargetName.text = displayName
 
+        val isOnDevice = prefs.processingMode == PreferencesManager.MODE_ON_DEVICE
         if (isListening) {
             tvShazamTitle.text = "Listening for $displayName"
-            tvShazamSubtitle.text = "Audio is streaming live to Beckon PC"
-            tvShazamStatusPill.text = "ACTIVE • LISTENING LIVE"
+            tvShazamSubtitle.text = if (isOnDevice) {
+                "100% Offline · Silero VAD + Moonshine v2"
+            } else {
+                "Audio is streaming live to Beckon PC"
+            }
+            tvShazamStatusPill.text = if (isOnDevice) "ACTIVE • ON-DEVICE OFFLINE" else "ACTIVE • LISTENING LIVE"
             tvShazamStatusPill.setTextColor(ContextCompat.getColor(this, R.color.accent_green))
             startPulseAnimation()
         } else {
             tvShazamTitle.text = "Tap to Beckon"
-            tvShazamSubtitle.text = "Hears your name and alerts you instantly"
+            tvShazamSubtitle.text = if (isOnDevice) {
+                "Runs 100% on-device offline · zero PC needed"
+            } else {
+                "Streams meeting audio to your paired PC daemon"
+            }
             tvShazamStatusPill.text = "IDLE • TAP CIRCLE TO START"
             tvShazamStatusPill.setTextColor(ContextCompat.getColor(this, R.color.text_tertiary))
             stopPulseAnimation()
@@ -533,6 +562,30 @@ class MainActivity : AppCompatActivity() {
 
         rbMic.setOnCheckedChangeListener { _, isChecked -> if (isChecked) prefs.audioSource = "mic" }
         rbInternal.setOnCheckedChangeListener { _, isChecked -> if (isChecked) prefs.audioSource = "internal" }
+
+        rbModeOnDevice.setOnCheckedChangeListener { _, isChecked ->
+            if (isChecked && prefs.processingMode != PreferencesManager.MODE_ON_DEVICE) {
+                setProcessingMode(PreferencesManager.MODE_ON_DEVICE)
+            }
+        }
+        rbModeDaemon.setOnCheckedChangeListener { _, isChecked ->
+            if (isChecked && prefs.processingMode != PreferencesManager.MODE_DAEMON) {
+                setProcessingMode(PreferencesManager.MODE_DAEMON)
+            }
+        }
+        btnProcessingModeHero.setOnClickListener {
+            val next = if (prefs.processingMode == PreferencesManager.MODE_ON_DEVICE) {
+                PreferencesManager.MODE_DAEMON
+            } else {
+                PreferencesManager.MODE_ON_DEVICE
+            }
+            setProcessingMode(next)
+            Toast.makeText(
+                this,
+                if (next == PreferencesManager.MODE_ON_DEVICE) "Switched to 100% On-Device Offline" else "Switched to PC Daemon Mode",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
 
         tabListener.setOnClickListener { switchTab(showListener = true) }
         tabDaemon.setOnClickListener { switchTab(showListener = false) }
@@ -681,8 +734,60 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    private fun setProcessingMode(mode: String) {
+        prefs.processingMode = mode
+        if (mode == PreferencesManager.MODE_ON_DEVICE) {
+            rbModeOnDevice.isChecked = true
+        } else {
+            rbModeDaemon.isChecked = true
+        }
+        updateModeUi()
+        if (isListening) {
+            stopListening()
+            initiateListening()
+        }
+    }
+
+    private fun updateModeUi() {
+        val isOnDevice = prefs.processingMode == PreferencesManager.MODE_ON_DEVICE
+        tvBrandTag.text = if (isOnDevice) "OFFLINE" else "DAEMON"
+        tvProcessingModeHero.text = if (isOnDevice) {
+            "Mode: On-Device (100% Offline) ▾"
+        } else {
+            "Mode: PC Daemon (LAN) ▾"
+        }
+        btnAutoScanIp.visibility = if (isOnDevice) View.GONE else View.VISIBLE
+        btnScanQrHero.visibility = if (isOnDevice) View.GONE else View.VISIBLE
+        cardDaemonConnection.alpha = if (isOnDevice) 0.55f else 1.0f
+        if (isOnDevice) {
+            updateOnDeviceStatus(true, "ON-DEVICE")
+        } else {
+            pingDaemon()
+        }
+        syncButtonStates()
+    }
+
+    fun updateOnDeviceStatus(ready: Boolean, @Suppress("UNUSED_PARAMETER") status: String) {
+        mainHandler.post {
+            if (prefs.processingMode != PreferencesManager.MODE_ON_DEVICE) return@post
+            if (ready) {
+                dotEngineStatus.backgroundTintList = ContextCompat.getColorStateList(this, R.color.accent_green)
+                tvEngineStatus.text = "ON-DEVICE"
+                tvEngineStatus.setTextColor(ContextCompat.getColor(this, R.color.accent_green))
+            } else {
+                dotEngineStatus.backgroundTintList = ContextCompat.getColorStateList(this, R.color.accent_amber)
+                tvEngineStatus.text = "LOADING"
+                tvEngineStatus.setTextColor(ContextCompat.getColor(this, R.color.accent_amber))
+            }
+        }
+    }
+
     fun updateConnectionStatus(connected: Boolean) {
         mainHandler.post {
+            if (prefs.processingMode == PreferencesManager.MODE_ON_DEVICE) {
+                updateOnDeviceStatus(true, "ON-DEVICE")
+                return@post
+            }
             if (connected) {
                 dotEngineStatus.backgroundTintList = ContextCompat.getColorStateList(this, R.color.accent_green)
                 tvEngineStatus.text = "ONLINE"
@@ -797,6 +902,7 @@ class MainActivity : AppCompatActivity() {
         val captureIntent = Intent(this, AudioCaptureService::class.java).apply {
             action = AudioCaptureService.ACTION_START
             putExtra(AudioCaptureService.EXTRA_SOURCE_TYPE, sourceType)
+            putExtra(AudioCaptureService.EXTRA_PROCESSING_MODE, prefs.processingMode)
             putExtra(AudioCaptureService.EXTRA_RESULT_DATA, mediaProjectionData)
             putExtra(AudioCaptureService.EXTRA_SERVER_URL, serverUrl)
             putStringArrayListExtra(AudioCaptureService.EXTRA_NAMES, ArrayList(namesList))
